@@ -1,21 +1,25 @@
 const App = {
     currentView: 'bookshelf',
     currentFolder: 'all',
-    currentFilter: 'all',
-    currentSort: 'name',
     draggingBookId: null,
     pendingBookId: null,
     pendingReaderId: null,
     sidebarVisible: false,
     sidebarAutoHideTimer: null,
     sidebarAutoHideDelay: 3000,
+    currentFilter: 'all',
+    currentSort: 'name',
     
     init() {
         Reader.init();
+        if (typeof AnnotationManager !== 'undefined' && AnnotationManager.init) {
+            AnnotationManager.init();
+        }
         this.bindEvents();
         this.loadFolders();
         this.loadBookshelf();
         this.loadHistory();
+        this.loadStats('day');
     },
     
     bindEvents() {
@@ -422,19 +426,21 @@ const App = {
             });
         });
         
-        document.querySelectorAll('.filter-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const filter = btn.dataset.filter;
-                this.setFilter(filter);
-            });
-        });
-        
         const sortSelect = document.getElementById('sort-select');
         if (sortSelect) {
             sortSelect.addEventListener('change', (e) => {
-                this.setSort(e.target.value);
+                this.currentSort = e.target.value;
+                this.loadBookshelf();
             });
         }
+        
+        const filterBtns = document.querySelectorAll('.filter-btn');
+        filterBtns.forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const filter = e.currentTarget.dataset.filter;
+                this.setFilter(filter);
+            });
+        });
         
         document.addEventListener('keydown', (e) => {
             if (this.currentView === 'reader') {
@@ -477,6 +483,27 @@ const App = {
         });
     },
     
+    setFilter(filter) {
+        this.currentFilter = filter;
+        
+        const filterBtns = document.querySelectorAll('.filter-btn');
+        filterBtns.forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.filter === filter);
+        });
+        
+        this.loadBookshelf();
+    },
+    
+    getStatusBadge(progress) {
+        if (progress === 0) {
+            return '<span class="book-status-badge unread">未读</span>';
+        } else if (progress >= 100) {
+            return '<span class="book-status-badge finished">已读完</span>';
+        } else {
+            return '<span class="book-status-badge reading">正在读</span>';
+        }
+    },
+    
     handleKeyboard(e) {
         const activeReaderId = ReaderManager.activeReaderId;
         
@@ -509,6 +536,9 @@ const App = {
             Object.keys(ReaderManager.readers).forEach(id => {
                 ReaderManager.closeBook(parseInt(id));
             });
+            if (typeof AnnotationManager !== 'undefined' && AnnotationManager.hideToolbar) {
+                AnnotationManager.hideToolbar();
+            }
         }
         
         this.currentView = viewName;
@@ -584,21 +614,6 @@ const App = {
             alert(`上传失败: ${error.message}`);
             e.target.value = '';
         }
-    },
-    
-    setFilter(filter) {
-        this.currentFilter = filter;
-        
-        document.querySelectorAll('.filter-btn').forEach(btn => {
-            btn.classList.toggle('active', btn.dataset.filter === filter);
-        });
-        
-        this.loadBookshelf();
-    },
-    
-    setSort(sortBy) {
-        this.currentSort = sortBy;
-        this.loadBookshelf();
     },
     
     loadFolders() {
@@ -707,48 +722,26 @@ const App = {
     },
     
     loadBookshelf() {
-        let books = Storage.getBooks();
-        
-        if (this.currentFolder !== 'all') {
-            books = books.filter(b => b.folderId === this.currentFolder);
-        }
-        
-        if (this.currentFilter !== 'all') {
-            books = Storage.getBooksByStatus(this.currentFilter).filter(b => {
-                if (this.currentFolder === 'all') return true;
-                return b.folderId === this.currentFolder;
-            });
-        }
-        
-        books = Storage.getBooksSorted(this.currentSort).filter(b => {
-            const matchesFolder = this.currentFolder === 'all' || b.folderId === this.currentFolder;
-            
-            let matchesFilter = true;
-            if (this.currentFilter === 'reading') {
-                matchesFilter = b.progress > 0 && b.progress < 100;
-            } else if (this.currentFilter === 'unread') {
-                matchesFilter = !b.progress || b.progress === 0;
-            } else if (this.currentFilter === 'finished') {
-                matchesFilter = b.progress >= 100;
-            }
-            
-            return matchesFolder && matchesFilter;
-        });
+        let books = Storage.getBooksByFolderAndStatus(this.currentFolder, this.currentFilter, this.currentSort);
         
         const container = document.getElementById('bookshelf-list');
         
         if (books.length === 0) {
-            let message = '书架空空如也，快去上传书籍吧！';
-            if (this.currentFilter !== 'all') {
-                if (this.currentFilter === 'reading') message = '没有正在阅读的书籍';
-                else if (this.currentFilter === 'unread') message = '没有未读的书籍';
-                else if (this.currentFilter === 'finished') message = '没有已读完的书籍';
+            let emptyMessage = '书架空空如也，快去上传书籍吧！';
+            if (this.currentFilter === 'reading') {
+                emptyMessage = '暂无正在阅读的书籍';
+            } else if (this.currentFilter === 'unread') {
+                emptyMessage = '暂无未读的书籍';
+            } else if (this.currentFilter === 'finished') {
+                emptyMessage = '暂无已读完的书籍';
+            } else if (this.currentFolder !== 'all') {
+                emptyMessage = '该文件夹为空';
             }
             
             container.innerHTML = `
                 <div class="empty-state">
-                    <p>${message}</p>
-                    ${this.currentFilter === 'all' && this.currentFolder === 'all' ? '<button id="btn-upload-empty" class="btn-primary" onclick="App.triggerUpload()">📤 上传第一本书</button>' : ''}
+                    <p>${emptyMessage}</p>
+                    ${this.currentFolder === 'all' && this.currentFilter === 'all' ? '<button id="btn-upload-empty" class="btn-primary" onclick="App.triggerUpload()">📤 上传第一本书</button>' : ''}
                 </div>
             `;
             return;
@@ -758,15 +751,14 @@ const App = {
         books.forEach(book => {
             const progress = book.progress || 0;
             const readingTime = Storage.getReadingTime(book.id);
-            const statusBadge = this.getStatusBadge(progress);
             html += `
                 <div class="book-card" data-id="${book.id}" draggable="true">
                     <div class="book-cover">📖</div>
                     <div class="book-info">
                         <div class="book-title" title="${this.escapeHtml(book.title)}">${this.escapeHtml(book.title)}</div>
                         <div class="book-progress">
-                            ${statusBadge}
-                            ${progress > 0 ? `进度: ${progress.toFixed(1)}%` : '未阅读'}
+                            ${this.getStatusBadge(progress)}
+                            ${progress > 0 ? ` 进度: ${progress.toFixed(1)}%` : ' 未阅读'}
                             ${book.author ? ` | ${this.escapeHtml(book.author)}` : ''}
                             ${readingTime > 0 ? `<br>📊 阅读: ${this.formatShortTime(readingTime)}` : ''}
                         </div>
@@ -795,16 +787,6 @@ const App = {
                 this.draggingBookId = null;
             });
         });
-    },
-    
-    getStatusBadge(progress) {
-        if (!progress || progress === 0) {
-            return '<span class="book-status-badge unread">未读</span>';
-        } else if (progress >= 100) {
-            return '<span class="book-status-badge finished">已读完</span>';
-        } else {
-            return '<span class="book-status-badge reading">正在读</span>';
-        }
     },
     
     formatShortTime(seconds) {
@@ -856,13 +838,12 @@ const App = {
             let html = '';
             books.forEach(book => {
                 const progress = book.progress || 0;
-                const statusBadge = this.getStatusBadge(progress);
                 html += `
                     <div class="book-select-item" onclick="App.selectBookForReader('${book.id}', ${readerId})">
                         <span class="book-icon">📖</span>
                         <div class="book-info">
                             <div class="book-title">${this.escapeHtml(book.title)}</div>
-                            <div class="book-progress">${statusBadge} ${progress > 0 ? `进度: ${progress.toFixed(1)}%` : '未阅读'}</div>
+                            <div class="book-progress">${this.getStatusBadge(progress)} ${progress > 0 ? `进度: ${progress.toFixed(1)}%` : '未阅读'}</div>
                         </div>
                     </div>
                 `;
@@ -1002,15 +983,14 @@ const App = {
             const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
             const readingTime = readingTimes[item.id] || 0;
             const progress = item.progress || 0;
-            const statusBadge = this.getStatusBadge(progress);
             
             html += `
                 <div class="history-item" onclick="App.openBook('${item.id}')">
                     <div class="book-icon">📖</div>
                     <div class="book-details">
-                        <div class="book-name">${statusBadge} ${this.escapeHtml(item.title)}</div>
+                        <div class="book-name">${this.escapeHtml(item.title)}</div>
                         <div class="book-meta">
-                            <span>进度: ${(item.progress || 0).toFixed(1)}%</span>
+                            <span>${this.getStatusBadge(progress)} 进度: ${(item.progress || 0).toFixed(1)}%</span>
                             <span>📊 累计阅读: ${this.formatShortTime(readingTime)}</span>
                             <span>阅读时间: ${dateStr}</span>
                         </div>

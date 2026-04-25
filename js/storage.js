@@ -38,6 +38,94 @@ const Storage = {
         return this.get(this.KEYS.BOOKS) || [];
     },
 
+    getBooksSorted(sortBy = 'name') {
+        const books = this.getBooks();
+        const sorted = [...books];
+        
+        switch (sortBy) {
+            case 'recent':
+                sorted.sort((a, b) => {
+                    const aTime = a.lastReadAt || a.addedAt || 0;
+                    const bTime = b.lastReadAt || b.addedAt || 0;
+                    return bTime - aTime;
+                });
+                break;
+            case 'progress':
+                sorted.sort((a, b) => {
+                    const aProgress = a.progress || 0;
+                    const bProgress = b.progress || 0;
+                    return bProgress - aProgress;
+                });
+                break;
+            case 'name':
+            default:
+                sorted.sort((a, b) => {
+                    return (a.title || '').localeCompare(b.title || '', 'zh-CN');
+                });
+                break;
+        }
+        
+        return sorted;
+    },
+
+    getBooksByStatus(status) {
+        const books = this.getBooks();
+        
+        switch (status) {
+            case 'reading':
+                return books.filter(book => {
+                    const progress = book.progress || 0;
+                    return progress > 0 && progress < 100;
+                });
+            case 'unread':
+                return books.filter(book => {
+                    const progress = book.progress || 0;
+                    return progress === 0;
+                });
+            case 'finished':
+                return books.filter(book => {
+                    const progress = book.progress || 0;
+                    return progress >= 100;
+                });
+            case 'all':
+            default:
+                return books;
+        }
+    },
+
+    getBooksByFolderAndStatus(folderId, status, sortBy) {
+        let books = this.getBooksSorted(sortBy);
+        
+        if (folderId && folderId !== 'all') {
+            books = books.filter(book => book.folderId === folderId);
+        }
+        
+        if (status && status !== 'all') {
+            switch (status) {
+                case 'reading':
+                    books = books.filter(book => {
+                        const progress = book.progress || 0;
+                        return progress > 0 && progress < 100;
+                    });
+                    break;
+                case 'unread':
+                    books = books.filter(book => {
+                        const progress = book.progress || 0;
+                        return progress === 0;
+                    });
+                    break;
+                case 'finished':
+                    books = books.filter(book => {
+                        const progress = book.progress || 0;
+                        return progress >= 100;
+                    });
+                    break;
+            }
+        }
+        
+        return books;
+    },
+
     addBook(book) {
         const books = this.getBooks();
         const existingIndex = books.findIndex(b => b.id === book.id);
@@ -56,7 +144,9 @@ const Storage = {
         const books = this.getBooks();
         const filtered = books.filter(b => b.id !== bookId);
         this.set(this.KEYS.BOOKS, filtered);
-        this.removeAnnotations(bookId);
+        
+        this.removeAnnotationsByBook(bookId);
+        
         return filtered;
     },
 
@@ -100,52 +190,6 @@ const Storage = {
         }
         
         return books;
-    },
-
-    getBooksSorted(sortBy = 'name') {
-        const books = this.getBooks();
-        
-        switch (sortBy) {
-            case 'name':
-                return [...books].sort((a, b) => {
-                    return (a.title || '').localeCompare(b.title || '', 'zh-CN');
-                });
-            
-            case 'recent':
-                return [...books].sort((a, b) => {
-                    const timeA = a.lastReadAt || a.addedAt || 0;
-                    const timeB = b.lastReadAt || b.addedAt || 0;
-                    return timeB - timeA;
-                });
-            
-            case 'progress':
-                return [...books].sort((a, b) => {
-                    const progressA = a.progress || 0;
-                    const progressB = b.progress || 0;
-                    return progressB - progressA;
-                });
-            
-            default:
-                return books;
-        }
-    },
-
-    getBooksByStatus(status) {
-        const books = this.getBooks();
-        
-        switch (status) {
-            case 'reading':
-                return books.filter(b => b.progress > 0 && b.progress < 100);
-            
-            case 'unread':
-                return books.filter(b => !b.progress || b.progress === 0);
-            
-            case 'finished':
-                return books.filter(b => b.progress >= 100);
-            
-            default:
-                return books;
-        }
     },
 
     getHistory() {
@@ -462,43 +506,45 @@ const Storage = {
         };
     },
 
-    getAnnotations(bookId) {
-        const allAnnotations = this.get(this.KEYS.ANNOTATIONS) || {};
-        return allAnnotations[bookId] || [];
+    getAnnotations() {
+        return this.get(this.KEYS.ANNOTATIONS) || {};
+    },
+
+    getAnnotationsByBook(bookId) {
+        const annotations = this.getAnnotations();
+        return annotations[bookId] || [];
     },
 
     addAnnotation(bookId, annotation) {
-        const allAnnotations = this.get(this.KEYS.ANNOTATIONS) || {};
-        if (!allAnnotations[bookId]) {
-            allAnnotations[bookId] = [];
+        const annotations = this.getAnnotations();
+        if (!annotations[bookId]) {
+            annotations[bookId] = [];
         }
-        
         const newAnnotation = {
-            id: `ann_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+            id: `annotation_${Date.now()}`,
             ...annotation,
             createdAt: Date.now()
         };
-        
-        allAnnotations[bookId].push(newAnnotation);
-        this.set(this.KEYS.ANNOTATIONS, allAnnotations);
+        annotations[bookId].push(newAnnotation);
+        this.set(this.KEYS.ANNOTATIONS, annotations);
         return newAnnotation;
     },
 
     removeAnnotation(bookId, annotationId) {
-        const allAnnotations = this.get(this.KEYS.ANNOTATIONS) || {};
-        if (allAnnotations[bookId]) {
-            allAnnotations[bookId] = allAnnotations[bookId].filter(a => a.id !== annotationId);
-            this.set(this.KEYS.ANNOTATIONS, allAnnotations);
+        const annotations = this.getAnnotations();
+        if (annotations[bookId]) {
+            annotations[bookId] = annotations[bookId].filter(a => a.id !== annotationId);
+            this.set(this.KEYS.ANNOTATIONS, annotations);
         }
     },
 
-    removeAnnotations(bookId) {
-        const allAnnotations = this.get(this.KEYS.ANNOTATIONS) || {};
-        delete allAnnotations[bookId];
-        this.set(this.KEYS.ANNOTATIONS, allAnnotations);
+    removeAnnotationsByBook(bookId) {
+        const annotations = this.getAnnotations();
+        delete annotations[bookId];
+        this.set(this.KEYS.ANNOTATIONS, annotations);
     },
 
-    getAllAnnotations() {
-        return this.get(this.KEYS.ANNOTATIONS) || {};
+    clearAllAnnotations() {
+        this.remove(this.KEYS.ANNOTATIONS);
     }
 };

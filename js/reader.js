@@ -298,16 +298,18 @@ const ReaderManager = {
             if (book && book.scrollTop && book.scrollTop > 0) {
                 requestAnimationFrame(() => {
                     content.scrollTop = book.scrollTop;
+                    if (typeof AnnotationManager !== 'undefined' && AnnotationManager.applyAnnotations) {
+                        AnnotationManager.applyAnnotations(readerId);
+                    }
                 });
             } else {
                 content.scrollTop = 0;
+                if (typeof AnnotationManager !== 'undefined' && AnnotationManager.applyAnnotations) {
+                    AnnotationManager.applyAnnotations(readerId);
+                }
             }
             
             content.onscroll = () => this.onScroll(readerId);
-            
-            if (AnnotationManager) {
-                AnnotationManager.applyAnnotations(readerId);
-            }
         }
     },
     
